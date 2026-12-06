@@ -30,6 +30,7 @@ export const SECTION_NAMES = Object.freeze({
   10: 'code',
   11: 'data',
   12: 'datacount',
+  13: 'tag',
 });
 
 
@@ -40,13 +41,14 @@ export const CANONICAL_SECTION_ORDER = Object.freeze({
   3: 3,
   4: 4,
   5: 5,
-  6: 6,
-  7: 7,
-  8: 8,
-  9: 9,
-  12: 10,
-  10: 11,
-  11: 12,
+  13: 6,
+  6: 7,
+  7: 8,
+  8: 9,
+  9: 10,
+  12: 11,
+  10: 12,
+  11: 13,
 });
 
 const VALTYPE_NAMES = Object.freeze({
@@ -57,11 +59,28 @@ const VALTYPE_NAMES = Object.freeze({
   0x7b: 'v128',
   0x70: 'funcref',
   0x6f: 'externref',
+  0x69: 'exnref',
 });
 
 const REFTYPE_NAMES = Object.freeze({
   0x70: 'funcref',
   0x6f: 'externref',
+  0x69: 'exnref',
+});
+
+const HEAPTYPE_NAMES = Object.freeze({
+  0x74: 'noexn',
+  0x73: 'nofunc',
+  0x72: 'noextern',
+  0x71: 'none',
+  0x70: 'funcref',
+  0x6f: 'externref',
+  0x6e: 'anyref',
+  0x6d: 'eqref',
+  0x6c: 'i31ref',
+  0x6b: 'structref',
+  0x6a: 'arrayref',
+  0x69: 'exnref',
 });
 
 const EXTERN_KIND_NAMES = Object.freeze({
@@ -69,6 +88,7 @@ const EXTERN_KIND_NAMES = Object.freeze({
   0x01: 'table',
   0x02: 'memory',
   0x03: 'global',
+  0x04: 'tag',
 });
 
 const NAME_SUBSECTION_NAMES = Object.freeze({
@@ -320,6 +340,20 @@ class BinaryReader {
     return { valueType, mutable: mutByte === 0x01 };
   }
 
+  readTagType(context = 'tag') {
+    const attrOff = this.absOffset;
+    const attribute = this.readByte(`${context} attribute`);
+    if (attribute !== 0x00) {
+      throw new WasmParseError(
+        'INVALID_TAG_ATTRIBUTE',
+        `Unsupported tag attribute 0x${attribute.toString(16)}`,
+        attrOff,
+      );
+    }
+    const typeIndex = this.readVarUint32(`${context} typeIndex`);
+    return { attribute, typeIndex };
+  }
+
   readConstExpr(context = 'const expression') {
     const startPos = this.pos;
     const startAbs = this.absOffset;
@@ -357,7 +391,7 @@ class BinaryReader {
           break;
         }
         case 0xd0: {
-          instructions.push({ op: 'ref.null', refType: this.readRefType('ref.null heaptype') });
+          instructions.push({ op: 'ref.null', ...readHeapTypeInfo(this) });
           break;
         }
         case 0xd2: {
@@ -652,6 +686,7 @@ function parseWasmCore(inputBytes, options = {}) {
   const functions = [];
   const tables = [];
   const memories = [];
+  const tags = [];
   const globals = [];
   const exportsList = [];
   let start = null;
@@ -666,6 +701,7 @@ function parseWasmCore(inputBytes, options = {}) {
   let importedTables = 0;
   let importedMemories = 0;
   let importedGlobals = 0;
+  let importedTags = 0;
   let nameFunctionsTotal = 0;
   let nameLocalsTotal = 0;
 
@@ -803,6 +839,9 @@ function parseWasmCore(inputBytes, options = {}) {
           } else if (kind === 'global') {
             entry.global = secReader.readGlobalType();
             entry.kindIndex = importedGlobals++;
+          } else if (kind === 'tag') {
+            entry.tag = secReader.readTagType('import tag');
+            entry.kindIndex = importedTags++;
           }
           imports.push(entry);
         }
@@ -961,6 +1000,16 @@ function parseWasmCore(inputBytes, options = {}) {
         break;
       }
 
+      case 13: {
+        const count = secReader.readVarUint32('tag count');
+        for (let i = 0; i < count; i++) {
+          const { attribute, typeIndex } = secReader.readTagType('tag');
+          tags.push({ index: i, attribute, typeIndex });
+        }
+        secReader.assertConsumed('tag section');
+        break;
+      }
+
       case 10: {
         codeCount = secReader.readVarUint32('code body count');
         for (let i = 0; i < codeCount; i++) {
@@ -1048,6 +1097,7 @@ function parseWasmCore(inputBytes, options = {}) {
     functions: functions.length,
     tables: tables.length,
     memories: memories.length,
+    tags: tags.length,
     globals: globals.length,
     exports: exportsList.length,
     start: start === null ? 0 : 1,
@@ -1060,8 +1110,11 @@ function parseWasmCore(inputBytes, options = {}) {
     importedTables,
     importedMemories,
     importedGlobals,
+    importedTags,
     definedFunctions: functions.length,
     totalFunctions: importedFunctions + functions.length,
+    definedTags: tags.length,
+    totalTags: importedTags + tags.length,
     nameFunctions: nameFunctionsTotal,
     nameLocals: nameLocalsTotal,
   };
@@ -1090,6 +1143,7 @@ function parseWasmCore(inputBytes, options = {}) {
     functions,
     tables,
     memories,
+    tags,
     globals,
     exports: exportsList,
     start,
@@ -1260,6 +1314,8 @@ export function extractWasmSymbols(parsedOrBytes, options = {}) {
       view.memory = imp.memory;
     } else if (imp.kind === 'global') {
       view.global = imp.global;
+    } else if (imp.kind === 'tag') {
+      view.tag = imp.tag;
     }
     return view;
   });
@@ -2139,6 +2195,23 @@ function readBlockTypeInfo(reader) {
   return { blockType: 'typeIndex', typeIndex: Number(idx) };
 }
 
+function readHeapTypeInfo(reader) {
+  if (reader.pos >= reader.end) {
+    throw new WasmParseError('UNEXPECTED_EOF', 'Unexpected EOF reading heaptype', reader.absOffset);
+  }
+  const off = reader.absOffset;
+  const byte = reader.bytes[reader.pos];
+  if (HEAPTYPE_NAMES[byte] !== undefined) {
+    reader.pos++;
+    return { refType: HEAPTYPE_NAMES[byte] };
+  }
+  const idx = reader.readVarInt64('heaptype s33');
+  if (idx < 0n || idx > 0xffffffffn) {
+    throw new WasmParseError('INVALID_HEAPTYPE', `Invalid heap type 0x${byte.toString(16)}`, off);
+  }
+  return { refType: 'typeIndex', typeIndex: Number(idx) };
+}
+
 function readMemArgInfo(reader) {
   const rawAlign = reader.readVarUint32('memarg align');
   let memIndex = 0;
@@ -2467,7 +2540,7 @@ function walkFunctionBodyInstructions(bytes, bodyOffset, bodySize, options = {})
     }
 
     if (op === 0xd0) {
-      const imm = readBlockTypeInfo(reader);
+      const imm = readHeapTypeInfo(reader);
       emit(op, opOff, opHex, includeDetails ? 'ref.null' : null, imm);
       continue;
     }
