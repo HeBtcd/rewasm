@@ -1,8 +1,7 @@
 
 
 
-import { createHash } from 'node:crypto';
-import { bindRawBytes, concatBytes, errorResult, getRawBytes, normalizeParseError, successResult } from './result.mjs';
+import { bytesToHex, ensureBytes, errorResult, normalizeParseError, sha256Bytes, successResult } from './result.mjs';
 
 export class WasmParseError extends Error {
   constructor(code, message, offset = null, detail = null) {
@@ -88,27 +87,6 @@ const NAME_SUBSECTION_NAMES = Object.freeze({
 });
 
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
-
-function ensureUint8Array(input, label = 'bytes') {
-  if (input instanceof Uint8Array) {
-    return input;
-  }
-  if (input instanceof ArrayBuffer) {
-    return new Uint8Array(input);
-  }
-  if (ArrayBuffer.isView(input)) {
-    return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  }
-  throw new WasmParseError('INVALID_INPUT', `${label} must be a Uint8Array, Buffer, or ArrayBuffer`);
-}
-
-function bytesToHex(bytes, start = 0, end = bytes.length) {
-  let out = '';
-  for (let i = start; i < end; i++) {
-    out += bytes[i].toString(16).padStart(2, '0');
-  }
-  return out;
-}
 
 class BinaryReader {
   constructor(bytes, start = 0, end = bytes.length, baseOffset = 0) {
@@ -468,7 +446,7 @@ function parseIndirectNameMap(reader, context) {
 
 
 function decodeNameSectionCore(payloadBytes, options = {}) {
-  const bytes = ensureUint8Array(payloadBytes, 'payloadBytes');
+  const bytes = ensureBytes(payloadBytes, WasmParseError, 'payloadBytes');
   const includeFunctions = options.includeFunctions !== false;
   const includeLocals = options.includeLocals !== false;
   const baseOffset = Number.isInteger(options.baseOffset) ? options.baseOffset : 0;
@@ -555,13 +533,12 @@ function decodeNameSectionCore(payloadBytes, options = {}) {
 export function decodeNameSection(payloadBytes, options = {}) {
   let input;
   try {
-    input = ensureUint8Array(payloadBytes, 'payloadBytes');
+    input = ensureBytes(payloadBytes, WasmParseError, 'payloadBytes');
   } catch {
     return errorResult('INVALID_INPUT', 'payloadBytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'payloadBytes' }, null, true);
   }
   try {
     const value = decodeNameSectionCore(input, options);
-    bindRawBytes(value, input, 'wasm-name-section');
     return successResult(value, input.length);
   } catch (err) {
     return normalizeParseError(err, 'WASM_NAME_PARSE_FAILED', input.length);
@@ -635,7 +612,7 @@ function decodeSourceMappingUrlPayload(payloadBytes) {
 
 
 function parseWasmCore(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, WasmParseError, 'bytes');
   const includeDetails = options.includeDetails !== false;
   const includeNameLocals = options.includeNameLocals !== false;
 
@@ -735,7 +712,7 @@ function parseWasmCore(inputBytes, options = {}) {
       sizeWidth: payloadOffset - (sectionOffset + 1),
       payloadOffset,
       payloadSize,
-      payloadSha256: sha256Hex(bytes.subarray(payloadOffset, payloadEnd)),
+      payloadSha256: sha256Bytes(bytes.subarray(payloadOffset, payloadEnd)),
     };
 
     switch (id) {
@@ -1130,13 +1107,12 @@ function parseWasmCore(inputBytes, options = {}) {
 export function parseWasm(inputBytes, options = {}) {
   let bytes;
   try {
-    bytes = ensureUint8Array(inputBytes, 'bytes');
+    bytes = ensureBytes(inputBytes, WasmParseError, 'bytes');
   } catch {
     return errorResult('INVALID_INPUT', 'bytes must be a Uint8Array, Buffer, or ArrayBuffer', null, { argument: 'bytes' }, null, true);
   }
   try {
     const value = parseWasmCore(bytes, options);
-    bindRawBytes(value, bytes, 'wasm-module');
     return successResult(value, bytes.length);
   } catch (err) {
     return normalizeParseError(err, 'WASM_PARSE_FAILED', bytes.length);
@@ -1149,30 +1125,6 @@ function requireWasmValue(result) {
     throw new WasmParseError(result.error.code ?? 'WASM_PARSE_FAILED', result.error.message ?? 'Wasm parse failed', result.error.offset ?? null, result.error.facts ?? null);
   }
   return result;
-}
-
-export function encodeWasm(decoded) {
-  const facts = decoded && typeof decoded === 'object' && decoded.ok === true && decoded.value ? decoded.value : decoded;
-  if (!facts || typeof facts !== 'object' || !Array.isArray(facts.sections)) {
-    throw new WasmParseError('INVALID_INPUT', 'encodeWasm requires a decoded Wasm result');
-  }
-  const raw = getRawBytes(facts) ?? getRawBytes(decoded);
-  if (!raw) {
-    throw new WasmParseError('MISSING_RAW_SPAN', 'decoded Wasm value does not carry its raw source bytes');
-  }
-  const parts = [raw.slice(0, 8)];
-  let pos = 8;
-  for (const section of facts.sections) {
-    if (!Number.isInteger(section.offset) || !Number.isInteger(section.size) || section.offset !== pos || section.size < 0 || pos + section.size > raw.length) {
-      throw new WasmParseError('NONCONTIGUOUS_SECTIONS', `raw section span for index ${facts.sections.indexOf(section)} is not contiguous`, pos);
-    }
-    parts.push(raw.slice(pos, pos + section.size));
-    pos += section.size;
-  }
-  if (pos !== raw.length) {
-    throw new WasmParseError('TRAILING_BYTES', `decoded Wasm raw source has ${raw.length - pos} bytes outside its section spans`, pos);
-  }
-  return concatBytes(parts);
 }
 
 
@@ -1226,6 +1178,9 @@ export function extractWasmSymbols(parsedOrBytes, options = {}) {
   const namePrefix = typeof options.namePrefix === 'string' && options.namePrefix.length > 0
     ? options.namePrefix
     : null;
+  const contains = typeof options.contains === 'string' && options.contains.length > 0
+    ? options.contains
+    : null;
   const limit = Number.isInteger(options.limit) && options.limit >= 0 ? options.limit : null;
   const offset = Number.isInteger(options.offset) && options.offset >= 0 ? options.offset : 0;
 
@@ -1244,17 +1199,12 @@ export function extractWasmSymbols(parsedOrBytes, options = {}) {
   }
 
   let moduleName = null;
-  const funcNameMap = new Map();
+  const funcNameMap = buildFuncNameMap(parsed);
   const localNameMap = new Map();
   for (const c of parsed.custom ?? []) {
     if (c.name === 'name' && c.decoded) {
       if (c.decoded.moduleName !== null && moduleName === null) {
         moduleName = c.decoded.moduleName;
-      }
-      if (Array.isArray(c.decoded.functions)) {
-        for (const entry of c.decoded.functions) {
-          funcNameMap.set(entry.index, entry.name);
-        }
       }
       if (includeLocals && Array.isArray(c.decoded.locals)) {
         for (const entry of c.decoded.locals) {
@@ -1359,13 +1309,17 @@ export function extractWasmSymbols(parsedOrBytes, options = {}) {
   }
 
   let filteredFunctions = allFunctions;
-  if (namePrefix !== null) {
+  if (namePrefix !== null || contains !== null) {
     filteredFunctions = allFunctions.filter((f) => {
-      if (f.debugName && f.debugName.startsWith(namePrefix)) return true;
-      if (f.import && (`${f.import.module}.${f.import.name}`.startsWith(namePrefix) || f.import.name.startsWith(namePrefix))) {
-        return true;
+      const names = [];
+      if (f.debugName) names.push(f.debugName);
+      if (f.import) {
+        names.push(`${f.import.module}.${f.import.name}`, f.import.name);
       }
-      return f.exports.some((e) => e.startsWith(namePrefix));
+      names.push(...f.exports);
+      if (namePrefix !== null && !names.some((n) => n.startsWith(namePrefix))) return false;
+      if (contains !== null && !names.some((n) => n.includes(contains))) return false;
+      return true;
     });
   }
 
@@ -1399,11 +1353,7 @@ function compareStrings(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function sha256Hex(bytes) {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
-function resolveDataSegmentMemoryOffset(segment) {
+export function resolveDataSegmentMemoryOffset(segment) {
   if (segment.mode !== 'active' || !segment.offsetExpr || !Array.isArray(segment.offsetExpr.instructions)) {
     return null;
   }
@@ -1480,7 +1430,7 @@ function printableUtf8CharLen(bytes, pos, end) {
 
 
 export function extractWasmDataStrings(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, WasmParseError, 'bytes');
   const minLength = options.minLength === undefined ? 4 : options.minLength;
   const contains = options.contains === undefined ? null : options.contains;
   const prefix = options.prefix === undefined ? null : options.prefix;
@@ -1568,309 +1518,26 @@ export function extractWasmDataStrings(inputBytes, options = {}) {
   };
 }
 
-function skipBlockType(reader) {
-  const byte = reader.bytes[reader.pos];
-  if (reader.pos >= reader.end) {
-    throw new WasmParseError('UNEXPECTED_EOF', 'Unexpected EOF reading blocktype', reader.absOffset);
-  }
-  if (byte === 0x40 || VALTYPE_NAMES[byte] !== undefined) {
-    reader.pos++;
-    return;
-  }
-
-  reader.readVarInt64('blocktype s33');
-}
-
-function skipMemArg(reader) {
-  const align = reader.readVarUint32('memarg align');
-  if ((align & 0x40) !== 0) {
-
-    reader.readVarUint32('memarg memidx');
-  }
-
-  reader.readVarUint64('memarg offset');
-}
-
-function skipPrefixFC(reader, opOffset) {
-  const sub = reader.readVarUint32('0xfc sub-opcode');
-  if (sub <= 7) {
-
-    return;
-  }
-  switch (sub) {
-    case 8:
-      reader.readVarUint32('memory.init dataidx');
-      reader.readVarUint32('memory.init memidx');
-      return;
-    case 9:
-      reader.readVarUint32('data.drop dataidx');
-      return;
-    case 10:
-      reader.readVarUint32('memory.copy dst');
-      reader.readVarUint32('memory.copy src');
-      return;
-    case 11:
-      reader.readVarUint32('memory.fill memidx');
-      return;
-    case 12:
-      reader.readVarUint32('table.init elemidx');
-      reader.readVarUint32('table.init tableidx');
-      return;
-    case 13:
-      reader.readVarUint32('elem.drop elemidx');
-      return;
-    case 14:
-      reader.readVarUint32('table.copy dst');
-      reader.readVarUint32('table.copy src');
-      return;
-    case 15:
-    case 16:
-    case 17:
-      reader.readVarUint32(`0xfc ${sub} tableidx`);
-      return;
-    default:
-      throw new WasmParseError('UNKNOWN_OPCODE', `Unsupported 0xfc sub-opcode ${sub}`, opOffset);
-  }
-}
-
-function skipPrefixFD(reader, opOffset) {
-  const sub = reader.readVarUint32('0xfd SIMD sub-opcode');
-
-  if (sub <= 0x0b) {
-    skipMemArg(reader);
-    return;
-  }
-
-  if (sub === 0x0c || sub === 0x0d) {
-    reader.requireBytes(16, `0xfd 0x${sub.toString(16)} 16-byte immediate`);
-    reader.pos += 16;
-    return;
-  }
-
-  if (sub >= 0x15 && sub <= 0x22) {
-    reader.readByte(`0xfd 0x${sub.toString(16)} lane index`);
-    return;
-  }
-
-  if (sub >= 0x54 && sub <= 0x5b) {
-    skipMemArg(reader);
-    reader.readByte(`0xfd 0x${sub.toString(16)} lane index`);
-    return;
-  }
-
-  if (sub === 0x5c || sub === 0x5d) {
-    skipMemArg(reader);
-    return;
-  }
-
-  if (sub <= 0x113) {
-    return;
-  }
-  throw new WasmParseError('UNKNOWN_OPCODE', `Unsupported 0xfd SIMD sub-opcode 0x${sub.toString(16)}`, opOffset);
-}
-
-function skipPrefixFE(reader, opOffset) {
-  const sub = reader.readVarUint32('0xfe atomic sub-opcode');
-  if (sub === 0x03) {
-
-    reader.readByte('atomic.fence flags');
-    return;
-  }
-  if (sub <= 0x02 || (sub >= 0x10 && sub <= 0x4e)) {
-    skipMemArg(reader);
-    return;
-  }
-  throw new WasmParseError('UNKNOWN_OPCODE', `Unsupported 0xfe atomic sub-opcode 0x${sub.toString(16)}`, opOffset);
-}
-
 function walkFunctionBodyCalls(bytes, bodyOffset, bodySize) {
-  const reader = new BinaryReader(bytes, bodyOffset, bodyOffset + bodySize, 0);
-
-
-  const localDeclCount = reader.readVarUint32('code locals vec count');
-  for (let i = 0; i < localDeclCount; i++) {
-    reader.readVarUint32('local group count');
-    reader.readValType('local valtype');
-  }
-
   const directCounts = new Map();
   const indirectCounts = new Map();
-  let depth = 0;
-  let ended = false;
-
-  while (reader.remaining > 0) {
-    const opOff = reader.absOffset;
-    const op = reader.readByte('opcode');
-
-    if (op === 0x0b) {
-
-      if (depth === 0) {
-        ended = true;
-        break;
-      }
-      depth--;
-      continue;
-    }
-
-    if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0f || op === 0x19 || op === 0x1a || op === 0x1b || op === 0xd1) {
-
-      continue;
-    }
-
-    if (op === 0x02 || op === 0x03 || op === 0x04 || op === 0x06) {
-
-      skipBlockType(reader);
-      depth++;
-      continue;
-    }
-
-    if (op === 0x07 || op === 0x08 || op === 0x09 || op === 0x0c || op === 0x0d || op === 0x14 || op === 0x15 || op === 0xd2) {
-
-      reader.readVarUint32(`opcode 0x${op.toString(16)} immediate`);
-      continue;
-    }
-
-    if (op === 0x18) {
-
-      reader.readVarUint32('delegate depth');
-      if (depth === 0) {
-        ended = true;
-        break;
-      }
-      depth--;
-      continue;
-    }
-
-    if (op === 0x0e) {
-
-      const count = reader.readVarUint32('br_table label count');
-      for (let i = 0; i < count; i++) {
-        reader.readVarUint32('br_table label');
-      }
-      reader.readVarUint32('br_table default label');
-      continue;
-    }
-
-    if (op === 0x10 || op === 0x12) {
-
-      const targetIndex = reader.readVarUint32('call target funcidx');
-      directCounts.set(targetIndex, (directCounts.get(targetIndex) ?? 0) + 1);
-      continue;
-    }
-
-    if (op === 0x11 || op === 0x13) {
-
-      const typeIndex = reader.readVarUint32('call_indirect typeidx');
-      const tableIndex = reader.readVarUint32('call_indirect tableidx');
-      const key = `${typeIndex}:${tableIndex}`;
-      const existing = indirectCounts.get(key);
-      if (existing) {
-        existing.count++;
-      } else {
-        indirectCounts.set(key, { typeIndex, tableIndex, count: 1 });
-      }
-      continue;
-    }
-
-    if (op === 0x1c) {
-
-      const count = reader.readVarUint32('select valtype count');
-      for (let i = 0; i < count; i++) {
-        reader.readValType('select valtype');
-      }
-      continue;
-    }
-
-    if (op === 0x1f) {
-
-      skipBlockType(reader);
-      const catchCount = reader.readVarUint32('try_table catch count');
-      for (let i = 0; i < catchCount; i++) {
-        const kind = reader.readByte('catch clause kind');
-        if (kind === 0x00 || kind === 0x01) {
-          reader.readVarUint32('catch tagidx');
-          reader.readVarUint32('catch labelidx');
-        } else if (kind === 0x02 || kind === 0x03) {
-          reader.readVarUint32('catch_all labelidx');
+  walkFunctionBodyInstructions(bytes, bodyOffset, bodySize, {
+    includeDetails: false,
+    onInstruction(op, _offset, _hex, _mnemonic, immediates) {
+      if (op === 0x10 || op === 0x12) {
+        const targetIndex = immediates.funcIndex;
+        directCounts.set(targetIndex, (directCounts.get(targetIndex) ?? 0) + 1);
+      } else if (op === 0x11 || op === 0x13) {
+        const key = `${immediates.typeIndex}:${immediates.tableIndex}`;
+        const existing = indirectCounts.get(key);
+        if (existing) {
+          existing.count++;
         } else {
-          throw new WasmParseError('INVALID_CATCH_KIND', `Unknown catch clause kind 0x${kind.toString(16)}`, opOff);
+          indirectCounts.set(key, { typeIndex: immediates.typeIndex, tableIndex: immediates.tableIndex, count: 1 });
         }
       }
-      depth++;
-      continue;
-    }
-
-    if (op >= 0x20 && op <= 0x26) {
-
-      reader.readVarUint32(`var/table op 0x${op.toString(16)} idx`);
-      continue;
-    }
-
-    if (op >= 0x28 && op <= 0x3e) {
-
-      skipMemArg(reader);
-      continue;
-    }
-
-    if (op === 0x3f || op === 0x40) {
-
-      reader.readVarUint32(`memory op 0x${op.toString(16)} memidx`);
-      continue;
-    }
-
-    if (op === 0x41) {
-      reader.readVarInt32('i32.const');
-      continue;
-    }
-    if (op === 0x42) {
-      reader.readVarInt64('i64.const');
-      continue;
-    }
-    if (op === 0x43) {
-      reader.requireBytes(4, 'f32.const');
-      reader.pos += 4;
-      continue;
-    }
-    if (op === 0x44) {
-      reader.requireBytes(8, 'f64.const');
-      reader.pos += 8;
-      continue;
-    }
-
-    if (op >= 0x45 && op <= 0xc4) {
-
-      continue;
-    }
-
-    if (op === 0xd0) {
-
-      skipBlockType(reader);
-      continue;
-    }
-
-    if (op === 0xfc) {
-      skipPrefixFC(reader, opOff);
-      continue;
-    }
-
-    if (op === 0xfd) {
-      skipPrefixFD(reader, opOff);
-      continue;
-    }
-
-    if (op === 0xfe) {
-      skipPrefixFE(reader, opOff);
-      continue;
-    }
-
-    throw new WasmParseError('UNKNOWN_OPCODE', `Unsupported Wasm opcode 0x${op.toString(16)}`, opOff);
-  }
-
-  if (!ended) {
-    throw new WasmParseError('UNTERMINATED_BODY', 'Function body ended without matching top-level end (0x0b)', bodyOffset + bodySize);
-  }
-  reader.assertConsumed('function code body');
-
+    },
+  });
   return { directCounts, indirectCounts };
 }
 
@@ -1880,7 +1547,7 @@ function walkFunctionBodyCalls(bytes, bodyOffset, bodySize) {
 
 
 export function extractWasmCalls(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, WasmParseError, 'bytes');
   const funcIndices = options.funcIndices;
   const includeNames = options.includeNames !== false;
 
@@ -1914,16 +1581,7 @@ export function extractWasmCalls(inputBytes, options = {}) {
     }
   }
 
-  const funcNameMap = new Map();
-  if (includeNames) {
-    for (const c of parsed.custom ?? []) {
-      if (c.name === 'name' && c.decoded && Array.isArray(c.decoded.functions)) {
-        for (const entry of c.decoded.functions) {
-          funcNameMap.set(entry.index, entry.name);
-        }
-      }
-    }
-  }
+  const funcNameMap = includeNames ? buildFuncNameMap(parsed) : new Map();
 
   const bodies = parsed.code.bodies;
   const functions = [];
@@ -2002,16 +1660,16 @@ function extractCustomMetadata(parsed) {
 
 
 export function diffWasm(bytesA, bytesB, options = {}) {
-  const rawA = ensureUint8Array(bytesA, 'bytesA');
-  const rawB = ensureUint8Array(bytesB, 'bytesB');
+  const rawA = ensureBytes(bytesA, WasmParseError, 'bytesA');
+  const rawB = ensureBytes(bytesB, WasmParseError, 'bytesB');
   const limit = options.limit === undefined ? 500 : options.limit;
 
   if (limit !== null && (!Number.isInteger(limit) || limit < 0)) {
     throw new WasmParseError('INVALID_OPTION', 'limit must be a non-negative integer or null');
   }
 
-  const sha256A = sha256Hex(rawA);
-  const sha256B = sha256Hex(rawB);
+  const sha256A = sha256Bytes(rawA);
+  const sha256B = sha256Bytes(rawB);
   const parsedA = requireWasmValue(parseWasm(rawA, { includeDetails: true, includeNameLocals: false }));
   const parsedB = requireWasmValue(parseWasm(rawB, { includeDetails: true, includeNameLocals: false }));
 
@@ -2609,8 +2267,244 @@ function decodePrefixFE(reader, opOffset) {
 
 
 
+function walkFunctionBodyInstructions(bytes, bodyOffset, bodySize, options = {}) {
+  const includeDetails = options.includeDetails !== false;
+  const onInstruction = options.onInstruction;
+  const reader = new BinaryReader(bytes, bodyOffset, bodyOffset + bodySize, 0);
+  const localDeclCount = reader.readVarUint32('code locals vec count');
+  const locals = includeDetails ? [] : null;
+  for (let i = 0; i < localDeclCount; i++) {
+    const count = reader.readVarUint32('local group count');
+    const type = reader.readValType('local valtype');
+    if (locals) locals.push({ count, type });
+  }
+
+  let depth = 0;
+  let ended = false;
+  const emit = onInstruction
+    ? (op, offset, opcode, mnemonic, immediates) => onInstruction(op, offset, opcode, mnemonic, immediates)
+    : () => {};
+
+  while (reader.remaining > 0) {
+    const opOff = reader.absOffset;
+    const op = reader.readByte('opcode');
+    const opHex = includeDetails ? `0x${op.toString(16).padStart(2, '0')}` : null;
+
+    if (op === 0x0b) {
+      emit(op, opOff, opHex, includeDetails ? 'end' : null, null);
+      if (depth === 0) {
+        ended = true;
+        break;
+      }
+      depth--;
+      continue;
+    }
+
+    if (op === 0x02 || op === 0x03 || op === 0x04 || op === 0x06) {
+      const imm = readBlockTypeInfo(reader);
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, imm);
+      depth++;
+      continue;
+    }
+
+    if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0f || op === 0x19 || op === 0x1a || op === 0x1b || op === 0xd1) {
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, null);
+      continue;
+    }
+
+    if (op === 0x0c || op === 0x0d) {
+      const labelIndex = reader.readVarUint32(`${SINGLE_BYTE_MNEMONICS[op]} labelidx`);
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { labelIndex } : null);
+      continue;
+    }
+
+    if (op === 0x0e) {
+      const count = reader.readVarUint32('br_table label count');
+      const labels = includeDetails ? [] : null;
+      for (let i = 0; i < count; i++) {
+        const lbl = reader.readVarUint32('br_table label');
+        if (labels) labels.push(lbl);
+      }
+      const defaultLabel = reader.readVarUint32('br_table default label');
+      emit(op, opOff, opHex, includeDetails ? 'br_table' : null, includeDetails ? { labels, defaultLabel } : null);
+      continue;
+    }
+
+    if (op === 0x10 || op === 0x12) {
+      const funcIndex = reader.readVarUint32('call target funcidx');
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, { funcIndex });
+      continue;
+    }
+
+    if (op === 0x11 || op === 0x13) {
+      const typeIndex = reader.readVarUint32('call_indirect typeidx');
+      const tableIndex = reader.readVarUint32('call_indirect tableidx');
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, { typeIndex, tableIndex });
+      continue;
+    }
+
+    if (op === 0x14 || op === 0x15) {
+      const typeIndex = reader.readVarUint32(`${SINGLE_BYTE_MNEMONICS[op]} typeidx`);
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { typeIndex } : null);
+      continue;
+    }
+
+    if (op === 0x07 || op === 0x08) {
+      const tagIndex = reader.readVarUint32(`${SINGLE_BYTE_MNEMONICS[op]} tagidx`);
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { tagIndex } : null);
+      continue;
+    }
+
+    if (op === 0x09) {
+      const relativeDepth = reader.readVarUint32('rethrow depth');
+      emit(op, opOff, opHex, includeDetails ? 'rethrow' : null, includeDetails ? { relativeDepth } : null);
+      continue;
+    }
+
+    if (op === 0x18) {
+      const relativeDepth = reader.readVarUint32('delegate depth');
+      emit(op, opOff, opHex, includeDetails ? 'delegate' : null, includeDetails ? { relativeDepth } : null);
+      if (depth === 0) {
+        ended = true;
+        break;
+      }
+      depth--;
+      continue;
+    }
+
+    if (op === 0x1c) {
+      const count = reader.readVarUint32('select valtype count');
+      const types = includeDetails ? [] : null;
+      for (let i = 0; i < count; i++) {
+        const vt = reader.readValType('select valtype');
+        if (types) types.push(vt);
+      }
+      emit(op, opOff, opHex, includeDetails ? 'select' : null, includeDetails ? { types } : null);
+      continue;
+    }
+
+    if (op === 0x1f) {
+      const block = readBlockTypeInfo(reader);
+      const catchCount = reader.readVarUint32('try_table catch count');
+      const catches = includeDetails ? [] : null;
+      for (let i = 0; i < catchCount; i++) {
+        const kind = reader.readByte('catch clause kind');
+        if (kind === 0x00 || kind === 0x01) {
+          const tagIndex = reader.readVarUint32('catch tagidx');
+          const labelIndex = reader.readVarUint32('catch labelidx');
+          if (catches) catches.push({ kind, tagIndex, labelIndex });
+        } else if (kind === 0x02 || kind === 0x03) {
+          const labelIndex = reader.readVarUint32('catch_all labelidx');
+          if (catches) catches.push({ kind, labelIndex });
+        } else {
+          throw new WasmParseError('INVALID_CATCH_KIND', `Unknown catch clause kind 0x${kind.toString(16)}`, opOff);
+        }
+      }
+      emit(op, opOff, opHex, includeDetails ? 'try_table' : null, includeDetails ? { ...block, catches } : null);
+      depth++;
+      continue;
+    }
+
+    if (op >= 0x20 && op <= 0x22) {
+      const localIndex = reader.readVarUint32('localidx');
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { localIndex } : null);
+      continue;
+    }
+    if (op === 0x23 || op === 0x24) {
+      const globalIndex = reader.readVarUint32('globalidx');
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { globalIndex } : null);
+      continue;
+    }
+    if (op === 0x25 || op === 0x26) {
+      const tableIndex = reader.readVarUint32('tableidx');
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { tableIndex } : null);
+      continue;
+    }
+
+    if (op >= 0x28 && op <= 0x3e) {
+      const imm = readMemArgInfo(reader);
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, imm);
+      continue;
+    }
+    if (op === 0x3f || op === 0x40) {
+      const memIndex = reader.readVarUint32('memidx');
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, includeDetails ? { memIndex } : null);
+      continue;
+    }
+
+    if (op === 0x41) {
+      const value = reader.readVarInt32('i32.const');
+      emit(op, opOff, opHex, includeDetails ? 'i32.const' : null, includeDetails ? { value } : null);
+      continue;
+    }
+    if (op === 0x42) {
+      const value = reader.readVarInt64('i64.const');
+      emit(op, opOff, opHex, includeDetails ? 'i64.const' : null, includeDetails ? { value: value.toString() } : null);
+      continue;
+    }
+    if (op === 0x43) {
+      if (includeDetails) {
+        emit(op, opOff, opHex, 'f32.const', { value: reader.readF32('f32.const') });
+      } else {
+        reader.requireBytes(4, 'f32.const');
+        reader.pos += 4;
+      }
+      continue;
+    }
+    if (op === 0x44) {
+      if (includeDetails) {
+        emit(op, opOff, opHex, 'f64.const', { value: reader.readF64('f64.const') });
+      } else {
+        reader.requireBytes(8, 'f64.const');
+        reader.pos += 8;
+      }
+      continue;
+    }
+
+    if (op >= 0x45 && op <= 0xc4) {
+      emit(op, opOff, opHex, includeDetails ? SINGLE_BYTE_MNEMONICS[op] : null, null);
+      continue;
+    }
+
+    if (op === 0xd0) {
+      const imm = readBlockTypeInfo(reader);
+      emit(op, opOff, opHex, includeDetails ? 'ref.null' : null, imm);
+      continue;
+    }
+    if (op === 0xd2) {
+      const funcIndex = reader.readVarUint32('ref.func index');
+      emit(op, opOff, opHex, includeDetails ? 'ref.func' : null, { funcIndex });
+      continue;
+    }
+
+    if (op === 0xfc) {
+      const d = decodePrefixFC(reader, opOff);
+      emit(op, opOff, d.opcode, d.mnemonic, d.immediates);
+      continue;
+    }
+    if (op === 0xfd) {
+      const d = decodePrefixFD(reader, opOff);
+      emit(op, opOff, d.opcode, d.mnemonic, d.immediates);
+      continue;
+    }
+    if (op === 0xfe) {
+      const d = decodePrefixFE(reader, opOff);
+      emit(op, opOff, d.opcode, d.mnemonic, d.immediates);
+      continue;
+    }
+
+    throw new WasmParseError('UNKNOWN_OPCODE', `Unsupported Wasm opcode 0x${op.toString(16)}`, opOff);
+  }
+
+  if (!ended) {
+    throw new WasmParseError('UNTERMINATED_BODY', 'Function body ended without matching top-level end (0x0b)', bodyOffset + bodySize);
+  }
+  reader.assertConsumed('function code body');
+  return locals;
+}
+
 export function disassembleWasmFunction(inputBytes, options = {}) {
-  const bytes = ensureUint8Array(inputBytes, 'bytes');
+  const bytes = ensureBytes(inputBytes, WasmParseError, 'bytes');
   const funcIndex = options.funcIndex;
   const includeNames = options.includeNames !== false;
   const maxInstructions = options.maxInstructions === undefined ? 5000 : options.maxInstructions;
@@ -2646,232 +2540,26 @@ export function disassembleWasmFunction(inputBytes, options = {}) {
   const body = parsed.code.bodies[definedIndex];
   const funcNameMap = includeNames ? buildFuncNameMap(parsed) : null;
 
-  const reader = new BinaryReader(bytes, body.offset, body.offset + body.size, 0);
-  const localDeclCount = reader.readVarUint32('code locals vec count');
-  const locals = [];
-  for (let i = 0; i < localDeclCount; i++) {
-    const count = reader.readVarUint32('local group count');
-    const type = reader.readValType('local valtype');
-    locals.push({ count, type });
-  }
-
   const instructions = [];
   let instructionCount = 0;
-  let depth = 0;
-  let ended = false;
 
-  const pushInsn = (offset, opcode, mnemonic, immediates, targetName = undefined) => {
-    instructionCount++;
-    if (maxInstructions === null || instructions.length < maxInstructions) {
-      const entry = { offset, opcode, mnemonic, immediates };
-      if (targetName !== undefined) {
-        entry.targetName = targetName;
-      }
-      instructions.push(entry);
-    }
-  };
-
-  while (reader.remaining > 0) {
-    const opOff = reader.absOffset;
-    const op = reader.readByte('opcode');
-    const opHex = `0x${op.toString(16).padStart(2, '0')}`;
-
-    if (op === 0x0b) {
-      pushInsn(opOff, opHex, 'end', null);
-      if (depth === 0) {
-        ended = true;
-        break;
-      }
-      depth--;
-      continue;
-    }
-
-    if (op === 0x02 || op === 0x03 || op === 0x04 || op === 0x06) {
-      const imm = readBlockTypeInfo(reader);
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], imm);
-      depth++;
-      continue;
-    }
-
-    if (op === 0x00 || op === 0x01 || op === 0x05 || op === 0x0f || op === 0x19 || op === 0x1a || op === 0x1b || op === 0xd1) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], null);
-      continue;
-    }
-
-    if (op === 0x0c || op === 0x0d) {
-      const labelIndex = reader.readVarUint32(`${SINGLE_BYTE_MNEMONICS[op]} labelidx`);
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { labelIndex });
-      continue;
-    }
-
-    if (op === 0x0e) {
-      const count = reader.readVarUint32('br_table label count');
-      const labels = [];
-      for (let i = 0; i < count; i++) {
-        labels.push(reader.readVarUint32('br_table label'));
-      }
-      const defaultLabel = reader.readVarUint32('br_table default label');
-      pushInsn(opOff, opHex, 'br_table', { labels, defaultLabel });
-      continue;
-    }
-
-    if (op === 0x10 || op === 0x12) {
-      const targetIndex = reader.readVarUint32('call target funcidx');
-      const targetName = includeNames ? (funcNameMap.get(targetIndex) ?? null) : undefined;
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { funcIndex: targetIndex }, targetName);
-      continue;
-    }
-
-    if (op === 0x11 || op === 0x13) {
-      const callTypeIndex = reader.readVarUint32('call_indirect typeidx');
-      const tableIndex = reader.readVarUint32('call_indirect tableidx');
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { typeIndex: callTypeIndex, tableIndex });
-      continue;
-    }
-
-    if (op === 0x14 || op === 0x15) {
-      const callTypeIndex = reader.readVarUint32(`${SINGLE_BYTE_MNEMONICS[op]} typeidx`);
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { typeIndex: callTypeIndex });
-      continue;
-    }
-
-    if (op === 0x07 || op === 0x08) {
-      const tagIndex = reader.readVarUint32(`${SINGLE_BYTE_MNEMONICS[op]} tagidx`);
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { tagIndex });
-      continue;
-    }
-
-    if (op === 0x09) {
-      const relativeDepth = reader.readVarUint32('rethrow depth');
-      pushInsn(opOff, opHex, 'rethrow', { relativeDepth });
-      continue;
-    }
-
-    if (op === 0x18) {
-      const relativeDepth = reader.readVarUint32('delegate depth');
-      pushInsn(opOff, opHex, 'delegate', { relativeDepth });
-      if (depth === 0) {
-        ended = true;
-        break;
-      }
-      depth--;
-      continue;
-    }
-
-    if (op === 0x1c) {
-      const count = reader.readVarUint32('select valtype count');
-      const types = [];
-      for (let i = 0; i < count; i++) {
-        types.push(reader.readValType('select valtype'));
-      }
-      pushInsn(opOff, opHex, 'select', { types });
-      continue;
-    }
-
-    if (op === 0x1f) {
-      const block = readBlockTypeInfo(reader);
-      const catchCount = reader.readVarUint32('try_table catch count');
-      const catches = [];
-      for (let i = 0; i < catchCount; i++) {
-        const kind = reader.readByte('catch clause kind');
-        if (kind === 0x00 || kind === 0x01) {
-          catches.push({
-            kind,
-            tagIndex: reader.readVarUint32('catch tagidx'),
-            labelIndex: reader.readVarUint32('catch labelidx'),
-          });
-        } else if (kind === 0x02 || kind === 0x03) {
-          catches.push({
-            kind,
-            labelIndex: reader.readVarUint32('catch_all labelidx'),
-          });
-        } else {
-          throw new WasmParseError('INVALID_CATCH_KIND', `Unknown catch clause kind 0x${kind.toString(16)}`, opOff);
+  const locals = walkFunctionBodyInstructions(bytes, body.offset, body.size, {
+    includeDetails: true,
+    onInstruction(op, offset, opcode, mnemonic, immediates) {
+      const targetName =
+        includeNames && (op === 0x10 || op === 0x12 || op === 0xd2)
+          ? (funcNameMap.get(immediates.funcIndex) ?? null)
+          : undefined;
+      instructionCount++;
+      if (maxInstructions === null || instructions.length < maxInstructions) {
+        const entry = { offset, opcode, mnemonic, immediates };
+        if (targetName !== undefined) {
+          entry.targetName = targetName;
         }
+        instructions.push(entry);
       }
-      pushInsn(opOff, opHex, 'try_table', { ...block, catches });
-      depth++;
-      continue;
-    }
-
-    if (op >= 0x20 && op <= 0x22) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { localIndex: reader.readVarUint32('localidx') });
-      continue;
-    }
-    if (op === 0x23 || op === 0x24) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { globalIndex: reader.readVarUint32('globalidx') });
-      continue;
-    }
-    if (op === 0x25 || op === 0x26) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { tableIndex: reader.readVarUint32('tableidx') });
-      continue;
-    }
-
-    if (op >= 0x28 && op <= 0x3e) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], readMemArgInfo(reader));
-      continue;
-    }
-    if (op === 0x3f || op === 0x40) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], { memIndex: reader.readVarUint32('memidx') });
-      continue;
-    }
-
-    if (op === 0x41) {
-      pushInsn(opOff, opHex, 'i32.const', { value: reader.readVarInt32('i32.const') });
-      continue;
-    }
-    if (op === 0x42) {
-      pushInsn(opOff, opHex, 'i64.const', { value: reader.readVarInt64('i64.const').toString() });
-      continue;
-    }
-    if (op === 0x43) {
-      pushInsn(opOff, opHex, 'f32.const', { value: reader.readF32('f32.const') });
-      continue;
-    }
-    if (op === 0x44) {
-      pushInsn(opOff, opHex, 'f64.const', { value: reader.readF64('f64.const') });
-      continue;
-    }
-
-    if (op >= 0x45 && op <= 0xc4) {
-      pushInsn(opOff, opHex, SINGLE_BYTE_MNEMONICS[op], null);
-      continue;
-    }
-
-    if (op === 0xd0) {
-      pushInsn(opOff, opHex, 'ref.null', readBlockTypeInfo(reader));
-      continue;
-    }
-    if (op === 0xd2) {
-      const targetIndex = reader.readVarUint32('ref.func index');
-      const targetName = includeNames ? (funcNameMap.get(targetIndex) ?? null) : undefined;
-      pushInsn(opOff, opHex, 'ref.func', { funcIndex: targetIndex }, targetName);
-      continue;
-    }
-
-    if (op === 0xfc) {
-      const d = decodePrefixFC(reader, opOff);
-      pushInsn(opOff, d.opcode, d.mnemonic, d.immediates);
-      continue;
-    }
-    if (op === 0xfd) {
-      const d = decodePrefixFD(reader, opOff);
-      pushInsn(opOff, d.opcode, d.mnemonic, d.immediates);
-      continue;
-    }
-    if (op === 0xfe) {
-      const d = decodePrefixFE(reader, opOff);
-      pushInsn(opOff, d.opcode, d.mnemonic, d.immediates);
-      continue;
-    }
-
-    throw new WasmParseError('UNKNOWN_OPCODE', `Unsupported Wasm opcode 0x${op.toString(16)}`, opOff);
-  }
-
-  if (!ended) {
-    throw new WasmParseError('UNTERMINATED_BODY', 'Function body ended without matching top-level end (0x0b)', body.offset + body.size);
-  }
-  reader.assertConsumed('function code body');
+    },
+  });
 
   const out = {
     funcIndex,

@@ -1,4 +1,4 @@
-import { parseWasm, extractWasmDataStrings } from './wasm.mjs';
+import { parseWasm, extractWasmDataStrings, resolveDataSegmentMemoryOffset } from './wasm.mjs';
 
 function requireParsed(bytes) {
   const result = parseWasm(bytes, { includeDetails: true, includeNameLocals: false });
@@ -6,22 +6,13 @@ function requireParsed(bytes) {
   return result.value;
 }
 
-function activeOffset(segment) {
-  if (segment.mode !== 'active') return null;
-  const insns = segment.offsetExpr?.instructions;
-  if (!Array.isArray(insns) || insns.length !== 1) return null;
-  const first = insns[0];
-  if (first.op === 'i32.const' && typeof first.value === 'number') return first.value >>> 0;
-  return null;
-}
-
 export function createWasmDataImage(inputBytes) {
   const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
   const parsed = requireParsed(bytes);
   const segments = [];
   for (const seg of parsed.data ?? []) {
-    const memoryOffset = activeOffset(seg);
-    if (memoryOffset === null) continue;
+    const memoryOffset = resolveDataSegmentMemoryOffset(seg);
+    if (typeof memoryOffset !== 'number') continue;
     segments.push({
       index: seg.index,
       memoryOffset,

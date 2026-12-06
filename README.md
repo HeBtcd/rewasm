@@ -15,5 +15,6 @@ npm test
 ## Exports
 
 - `.` (`./src/index.mjs`): re-exports `./wasm` and `./xref`.
-- `./wasm` (`./src/wasm.mjs`): `parseWasm`, `encodeWasm`, `extractWasmSymbols`, `extractWasmDataStrings`, `extractWasmCalls`, `diffWasm`, `disassembleWasmFunction`, `decodeNameSection`, `summarizeWasm`.
+- `./result` (`./src/result.mjs`): shared binary byte validation, hashing, hex/concat, and structured result envelopes.
+- `./wasm` (`./src/wasm.mjs`): `parseWasm`, `extractWasmSymbols`, `extractWasmDataStrings`, `extractWasmCalls`, `diffWasm`, `disassembleWasmFunction`, `decodeNameSection`, `summarizeWasm`, `resolveDataSegmentMemoryOffset`.
 - `./xref` (`./src/xref.mjs`): `createWasmDataImage`, `indexDecompileStringRefs`, `extractDecompileFunctions`, `annotateDecompileText`.

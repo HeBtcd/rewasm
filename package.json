@@ -1,6 +1,6 @@
 {
   "name": "rewasm",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Zero-dependency WebAssembly binary parser, symbol/call/string extractor, disassembler, and decompile xref library.",
@@ -9,6 +9,7 @@
   },
   "exports": {
     ".": "./src/index.mjs",
+    "./result": "./src/result.mjs",
     "./wasm": "./src/wasm.mjs",
     "./xref": "./src/xref.mjs"
   },
