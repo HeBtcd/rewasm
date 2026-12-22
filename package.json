@@ -1,7 +1,7 @@
 {
   "name": "rewasm",
   "version": "0.3.0",
-  "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Zero-dependency WebAssembly binary parser, symbol/call/string extractor, disassembler, and decompile xref library.",
   "engines": {
